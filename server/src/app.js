@@ -81,6 +81,7 @@ function inspectPackageArchive(buffer) {
       let totalUncompressed = 0;
       let metadata = null;
       let hasEntryFile = false;
+      const entryNames = new Set();
       let settled = false;
 
       const fail = (error) => {
@@ -103,6 +104,7 @@ function inspectPackageArchive(buffer) {
         entryCount += 1;
         totalUncompressed += entry.uncompressedSize || 0;
         const entryName = entry.fileName;
+        entryNames.add(entryName);
         const parts = entryName.split("/");
         const unixMode = (entry.externalFileAttributes >>> 16) & 0xF000;
         const isSymlink = unixMode === 0xA000;
@@ -185,7 +187,7 @@ function inspectPackageArchive(buffer) {
                   description: description.slice(0, 500),
                   entry: entryPoint
                 };
-                if (entryName === entryPoint) hasEntryFile = true;
+                if (entryNames.has(entryPoint)) hasEntryFile = true;
                 zipfile.readEntry();
               } catch {
                 fail(new Error("project.toml contains invalid TOML"));
