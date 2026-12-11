@@ -74,7 +74,15 @@ npm run dev
 
 The frontend uses `http://localhost:3000` for the API by default. Set `VITE_API_URL` to override it.
 
-Package files and the package index are stored in `server/data/` by default. Set `WWP_REGISTRY_DATA` to use another persistent directory.
+### Supabase Storage (production)
+
+The registry can store package archives and its package index in Supabase Storage. Create a **private** Storage bucket named `pkg` (or set a different bucket name), then configure these environment variables on the Render server:
+
+- `SUPABASE_URL` — the Supabase project URL.
+- `SUPABASE_SERVICE_ROLE_KEY` — the server-side service-role key. Keep it secret; never expose it to the frontend or commit it to Git.
+- `SUPABASE_STORAGE_BUCKET` — optional; defaults to `pkg`.
+
+The server stores package archives under `packages/<package-id>/<version>.wwp` and the registry index at `_registry/packages.json`. Downloads are proxied through the registry API, so the bucket can remain private. When Supabase credentials are absent, local filesystem storage remains available for development. On first startup with Supabase configured and no remote index yet, the server attempts to migrate packages from the previous local `server/data` directory.
 
 ## Current MVP notes
 
