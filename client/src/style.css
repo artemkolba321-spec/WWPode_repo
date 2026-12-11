@@ -1,0 +1,56 @@
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #f5f7fb;
+  background: #0b1020;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 75% 15%, rgba(73, 91, 190, .22), transparent 38%),
+    #0b1020;
+}
+
+a { color: inherit; text-decoration: none; }
+
+.page { width: min(1120px, calc(100% - 48px)); margin: 0 auto; }
+
+.topbar {
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(255,255,255,.09);
+}
+
+.brand { font-size: 19px; font-weight: 800; letter-spacing: -.6px; }
+.brand span { color: #9aa8ff; }
+.status, .eyebrow { color: #9aa8c7; }
+.status { font-size: 13px; border: 1px solid #303a58; padding: 8px 12px; border-radius: 999px; }
+
+.hero { padding: 112px 0 124px; max-width: 720px; }
+.eyebrow { font-size: 11px; font-weight: 800; letter-spacing: 2px; }
+h1 { margin: 22px 0; font-size: clamp(56px, 9vw, 92px); line-height: .98; letter-spacing: -5px; }
+h1 span { color: #9aa8ff; }
+.intro { max-width: 530px; color: #aeb8d0; font-size: 18px; line-height: 1.7; }
+.actions { display: flex; gap: 12px; margin-top: 34px; flex-wrap: wrap; }
+.primary, .secondary { padding: 13px 18px; border-radius: 9px; font-weight: 700; font-size: 14px; }
+.primary { color: #0b1020; background: #aab5ff; }
+.secondary { border: 1px solid #3a4565; color: #e5e9f5; }
+
+.packages { padding: 36px 0 100px; border-top: 1px solid rgba(255,255,255,.09); }
+h2 { font-size: 30px; letter-spacing: -1px; }
+.empty { color: #8995b2; padding: 24px; border: 1px dashed #35405e; border-radius: 12px; }
+footer { padding: 26px 0; border-top: 1px solid rgba(255,255,255,.09); color: #77829e; font-size: 13px; }
+
+@media (max-width: 600px) {
+  .hero { padding: 82px 0 96px; }
+  h1 { letter-spacing: -3px; }
+  .page { width: min(100% - 32px, 1120px); }
+}
