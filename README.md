@@ -88,6 +88,6 @@ The server stores package archives under `packages/<package-id>/<version>.wwp` a
 
 - Package browsing, search, upload, validation, version-aware package IDs, and downloads are implemented.
 - Publishing is currently unauthenticated. Add author authentication and abuse protection before exposing the upload endpoint to the public internet.
-- Storage currently uses the server's local filesystem; production deployment must provide persistent storage.
-- The WWPode CLI currently supports local directory and Git dependencies. Direct registry installation by package ID still needs to be added to the WWScript CLI.
-- Automated tests and production deployment checks are not yet complete.
+- Package archives and the registry index use Supabase Storage when the server credentials are configured; local filesystem storage remains the development fallback.
+- The WWPode CLI supports local directory, Git, and direct registry installation by exact package ID.
+- Configure the Supabase environment variables on Render before expecting production uploads and downloads to use the `pkg` bucket.
