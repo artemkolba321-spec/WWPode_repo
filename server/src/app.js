@@ -18,6 +18,9 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_ENTRIES = 1000;
 const MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
+const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\\/+$/, "");
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+const SUPABASE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET || "pkg";
 const PACKAGE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z][A-Za-z0-9-]*)+$/;
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
@@ -35,7 +38,36 @@ const upload = multer({
   }
 });
 
-async function readIndex() {
+function supabaseEnabled() {
+  return Boolean(SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY);
+}
+
+function storageObjectUrl(key) {
+  const encodedKey = key.split("/").map((part) => encodeURIComponent(part)).join("/");
+  return SUPABASE_URL + "/storage/v1/object/" + encodeURIComponent(SUPABASE_BUCKET) + "/" + encodedKey;
+}
+
+async function supabaseStorageRequest(method, key, body, contentType = "application/octet-stream", upsert = false) {
+  if (!supabaseEnabled()) throw new Error("Supabase Storage is not configured");
+  const headers = {
+    apikey: SUPABASE_SERVICE_ROLE_KEY,
+    Authorization: "Bearer " + SUPABASE_SERVICE_ROLE_KEY
+  };
+  if (body !== undefined) {
+    headers["Content-Type"] = contentType;
+    if (upsert) headers["x-upsert"] = "true";
+  }
+  const response = await fetch(storageObjectUrl(key), { method, headers, body });
+  if (!response.ok) {
+    const details = await response.text();
+    const error = new Error("Supabase Storage request failed (" + response.status + "): " + details);
+    error.status = response.status;
+    throw error;
+  }
+  return response;
+}
+
+async function readLocalIndex() {
   try {
     const parsed = JSON.parse(await fs.readFile(INDEX_FILE, "utf8"));
     return Array.isArray(parsed) ? parsed : [];
@@ -45,7 +77,50 @@ async function readIndex() {
   }
 }
 
+async function readIndex() {
+  if (supabaseEnabled()) {
+    try {
+      const response = await supabaseStorageRequest("GET", "_registry/packages.json");
+      const parsed = await response.json();
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      // One-time migration from the previous Render/local-filesystem registry.
+      const legacyPackages = await readLocalIndex();
+      const migrated = [];
+      for (const item of legacyPackages) {
+        if (item.storageKey || !item.filename) {
+          migrated.push(item);
+          continue;
+        }
+        try {
+          const bytes = await fs.readFile(path.join(PACKAGE_DIR, item.filename));
+          const key = "packages/" + item.id + "/" + item.version + ".wwp";
+          await supabaseStorageRequest("POST", key, bytes, "application/octet-stream", true);
+          migrated.push({ ...item, storageKey: key });
+        } catch (migrationError) {
+          console.warn("Could not migrate legacy package " + item.id + "@" + item.version + ": " + migrationError.message);
+          migrated.push(item);
+        }
+      }
+      await writeIndex(migrated);
+      return migrated;
+    }
+  }
+  return readLocalIndex();
+}
+
 async function writeIndex(packages) {
+  if (supabaseEnabled()) {
+    await supabaseStorageRequest(
+      "POST",
+      "_registry/packages.json",
+      Buffer.from(JSON.stringify(packages, null, 2)),
+      "application/json",
+      true
+    );
+    return;
+  }
   await fs.mkdir(DATA_DIR, { recursive: true });
   const temporaryFile = INDEX_FILE + ".tmp";
   await fs.writeFile(temporaryFile, JSON.stringify(packages, null, 2));
@@ -235,10 +310,22 @@ async function handlePackageUpload(req, res, next) {
       return res.status(409).json({ error: metadata.id + "@" + metadata.version + " is already published" });
     }
 
-    await fs.mkdir(PACKAGE_DIR, { recursive: true });
-    const storageKey = randomUUID();
-    const filename = storageKey + ".wwp";
-    await fs.writeFile(path.join(PACKAGE_DIR, filename), req.file.buffer, { flag: "wx" });
+    let storageKey;
+    let filename;
+    if (supabaseEnabled()) {
+      storageKey = "packages/" + metadata.id + "/" + metadata.version + ".wwp";
+      await supabaseStorageRequest(
+        "POST",
+        storageKey,
+        req.file.buffer,
+        "application/octet-stream",
+        replacing
+      );
+    } else {
+      await fs.mkdir(PACKAGE_DIR, { recursive: true });
+      filename = randomUUID() + ".wwp";
+      await fs.writeFile(path.join(PACKAGE_DIR, filename), req.file.buffer, { flag: "wx" });
+    }
 
     const published = {
       id: metadata.id,
@@ -246,7 +333,7 @@ async function handlePackageUpload(req, res, next) {
       version: metadata.version,
       description: metadata.description,
       entry: metadata.entry,
-      filename,
+      ...(storageKey ? { storageKey } : { filename }),
       size: req.file.size,
       publishedAt: new Date().toISOString()
     };
@@ -257,7 +344,11 @@ async function handlePackageUpload(req, res, next) {
     try {
       await writeIndex(nextPackages);
     } catch (error) {
-      await fs.unlink(path.join(PACKAGE_DIR, filename)).catch(() => {});
+      if (storageKey && supabaseEnabled()) {
+        await supabaseStorageRequest("DELETE", storageKey).catch(() => {});
+      } else if (filename) {
+        await fs.unlink(path.join(PACKAGE_DIR, filename)).catch(() => {});
+      }
       throw error;
     }
     if (existing?.filename) {
@@ -299,7 +390,17 @@ app.get("/api/packages/:id/download", async (req, res, next) => {
       .sort((a, b) => compareVersions(b.version, a.version));
     const item = versions[0];
     if (!item) return res.status(404).json({ error: "Package ID not found" });
-    res.download(path.join(PACKAGE_DIR, item.filename), item.id.replaceAll(".", "-") + "-" + item.version + ".wwp");
+    const downloadName = item.id.replaceAll(".", "-") + "-" + item.version + ".wwp";
+    if (item.storageKey && supabaseEnabled()) {
+      const response = await supabaseStorageRequest("GET", item.storageKey);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      res.setHeader("Content-Type", "application/octet-stream");
+      res.setHeader("Content-Length", bytes.length);
+      res.setHeader("Content-Disposition", 'attachment; filename="' + downloadName + '"');
+      return res.send(bytes);
+    }
+    if (!item.filename) return res.status(503).json({ error: "Package archive is not available in configured storage" });
+    return res.download(path.join(PACKAGE_DIR, item.filename), downloadName);
   } catch (error) {
     next(error);
   }
@@ -310,7 +411,12 @@ app.use((error, req, res, next) => {
   res.status(status).json({ error: error.message || "Request failed" });
 });
 
-await fs.mkdir(PACKAGE_DIR, { recursive: true });
+if (!supabaseEnabled()) {
+  await fs.mkdir(PACKAGE_DIR, { recursive: true });
+  console.warn("Supabase Storage is not configured; using local filesystem storage.");
+} else {
+  console.log("WWPode Registry package storage: Supabase bucket '" + SUPABASE_BUCKET + "'");
+}
 app.listen(PORT, () => {
   console.log("WWPode Registry API listening on port " + PORT);
 });
