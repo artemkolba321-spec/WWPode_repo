@@ -52,7 +52,7 @@ export default function App() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Package upload failed");
 
-      setMessage(data.package.name + "@" + data.package.version + " is now public in the registry.");
+      setMessage(data.package.id + " (" + data.package.name + ")@" + data.package.version + " is now public in the registry.");
       setMessageType("success");
       setFile(null);
       event.target.reset();
@@ -89,8 +89,8 @@ export default function App() {
           <p className="eyebrow">PACKAGE PUBLISHING</p>
           <h2>Publish your package</h2>
           <p className="section-intro">
-            Upload a .wwp file. It is a ZIP archive containing package.toml.
-            Once validation succeeds, your package becomes public immediately.
+            Upload a .wwp ZIP archive containing project.toml and the declared WWScript entry file.
+            The package is installed and downloaded by its unique project ID. Valid packages become public immediately.
           </p>
         </div>
 
@@ -111,7 +111,7 @@ export default function App() {
             {uploading ? "Publishing..." : "Publish to registry"}
           </button>
           {message && <p className={"notice " + messageType} role="status">{message}</p>}
-          <p className="form-note">The registry checks the ZIP archive and package.toml before publication.</p>
+          <p className="form-note">The registry validates project.toml, the reverse-DNS project ID, version, and entry file.</p>
         </form>
       </section>
 
@@ -138,12 +138,13 @@ export default function App() {
               <article className="package-card" key={item.id}>
                 <div className="package-card-top">
                   <h3>{item.name}</h3>
+                  <code className="package-id">{item.id}</code>
                   <span className="version">v{item.version}</span>
                 </div>
                 <p>{item.description || "No description provided."}</p>
                 <div className="package-card-bottom">
                   <small>Published {new Date(item.publishedAt).toLocaleDateString()}</small>
-                  <a href={API_URL + "/api/packages/" + item.id + "/download"}>Download .wwp ↗</a>
+                  <a href={API_URL + "/api/packages/" + encodeURIComponent(item.id) + "/download"}>Download .wwp ↗</a>
                 </div>
               </article>
             ))}
