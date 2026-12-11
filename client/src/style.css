@@ -94,3 +94,5 @@ footer { padding: 26px 0; border-top: 1px solid rgba(255,255,255,.09); color: #7
   .page { width: min(100% - 32px, 1120px); }
   .status { font-size: 11px; }
 }
+
+.package-id { display: block; margin-top: 7px; color: #8995b2; font-size: 11px; overflow-wrap: anywhere; }
