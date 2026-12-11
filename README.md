@@ -1,47 +1,58 @@
 # WWPode Registry
 
-The official package registry for the WWScript ecosystem.
+The public package registry for the WWScript ecosystem.
 
 ## Technology
 
 - Frontend: React + JavaScript + Vite
 - Backend: Node.js + Express
 - Package format: `.wwp` file containing a ZIP archive
-- Required archive manifest: `package.toml`
+- Package manifest: `project.toml`, matching the WWPode project format
 - License: GNU General Public License v2.0 (GPL-2.0-only)
 
-## Package manifest
+## Package identity and manifest
 
-A `.wwp` file is a regular ZIP archive renamed with the `.wwp` extension. The archive must contain `package.toml` in its root.
+A registry package is identified by its **project ID**, not by its display name. The ID uses the same reverse-DNS format already validated by WWPode in WWScript, for example `org.example.my-package`.
 
-The registry currently accepts either root-level fields:
+The `.wwp` file is a regular ZIP archive renamed with the `.wwp` extension. It must contain `project.toml` and the entry file declared by `[project].entry` at the archive root.
 
-```toml
-name = "my-package"
-version = "1.0.0"
-description = "A package for WWScript"
-```
-
-or the same fields inside a `[package]` table:
+Example `project.toml`:
 
 ```toml
-[package]
+[project]
+id = "org.example.my-package"
 name = "my-package"
 version = "1.0.0"
-description = "A package for WWScript"
+entry = "main.wws"
+
+[dependencies]
 ```
 
-Package names may contain letters, numbers, dots, underscores, and hyphens. Versions must use `major.minor.patch` format.
+- `project.id`: required unique package identifier; used for registry lookup, version identity, and downloads.
+- `project.name`: human-readable package name; used for display and search, never as the installation identifier.
+- `project.version`: required semantic version.
+- `project.entry`: optional relative `.wws` entry path; defaults to `main.wws`.
+
+The registry allows multiple versions of the same package ID, but rejects publishing the same ID and version twice. The package directory displays the latest version for each ID.
 
 ## Publishing
 
-1. Create a ZIP archive containing `package.toml` and the package's `.wws` files.
-2. Rename the archive to a `.wwp` file.
-3. Open the Registry website and use **Publish your package**.
-4. The API validates the ZIP structure and manifest. A valid package is added to the public directory immediately.
-5. Users can download the published `.wwp` file from its package card.
+1. Create a WWPode package with `wwp init` and set its `[project].id` in `project.toml`.
+2. Include `project.toml` and the declared entry file in the ZIP archive.
+3. Rename the ZIP archive to a `.wwp` file.
+4. Open the Registry website and use **Publish your package**.
+5. The registry validates the archive, manifest, package ID, version, and entry file. A valid package becomes public immediately.
 
-The current upload limit is 50 MB. The archive validator also limits entry count and expanded size, and rejects unsafe paths and symbolic links.
+The upload limit is 50 MB. The archive validator also limits entry count and expanded size, and rejects unsafe paths and symbolic links.
+
+## API
+
+- `GET /api/packages?q=<query>` — search by package ID, display name, or description.
+- `POST /api/packages` — publish a `.wwp` archive (multipart field: `package`).
+- `GET /api/packages/:id/download` — download the latest version using the exact package ID.
+- `GET /api/health` — health check.
+
+The download route uses the package ID, not its display name.
 
 ## Development
 
@@ -67,8 +78,8 @@ Package files and the package index are stored in `server/data/` by default. Set
 
 ## Current MVP notes
 
-- Package browsing, search, upload, validation, and downloads are implemented.
+- Package browsing, search, upload, validation, version-aware package IDs, and downloads are implemented.
 - Publishing is currently unauthenticated. Add author authentication and abuse protection before exposing the upload endpoint to the public internet.
 - Storage currently uses the server's local filesystem; production deployment must provide persistent storage.
-- WWPode CLI integration is planned for a later milestone.
-- The repository is under active development; automated tests and production deployment checks are not yet complete.
+- The WWPode CLI currently supports local directory and Git dependencies. Direct registry installation by package ID still needs to be added to the WWScript CLI.
+- Automated tests and production deployment checks are not yet complete.
