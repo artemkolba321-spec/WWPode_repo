@@ -18,6 +18,8 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_ENTRIES = 1000;
 const MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 64 * 1024;
+const PACKAGE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z][A-Za-z0-9-]*)+$/;
+const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 app.use(cors());
 app.use(express.json({ limit: "1mb" }));
@@ -50,6 +52,26 @@ async function writeIndex(packages) {
   await fs.rename(temporaryFile, INDEX_FILE);
 }
 
+function compareVersions(left, right) {
+  const a = left.split(/[.+-]/).slice(0, 3).map(Number);
+  const b = right.split(/[.+-]/).slice(0, 3).map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return left.localeCompare(right);
+}
+
+function latestPackages(packages) {
+  const latest = new Map();
+  for (const item of packages) {
+    const current = latest.get(item.id);
+    if (!current || compareVersions(item.version, current.version) > 0) {
+      latest.set(item.id, item);
+    }
+  }
+  return [...latest.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 function inspectPackageArchive(buffer) {
   return new Promise((resolve, reject) => {
     yauzl.fromBuffer(buffer, { lazyEntries: true, decodeStrings: true }, (openError, zipfile) => {
@@ -58,6 +80,7 @@ function inspectPackageArchive(buffer) {
       let entryCount = 0;
       let totalUncompressed = 0;
       let metadata = null;
+      let hasEntryFile = false;
       let settled = false;
 
       const fail = (error) => {
@@ -71,7 +94,8 @@ function inspectPackageArchive(buffer) {
       zipfile.on("end", () => {
         if (settled) return;
         settled = true;
-        if (!metadata) return reject(new Error("The archive must contain package.toml in its root"));
+        if (!metadata) return reject(new Error("The archive must contain project.toml in its root"));
+        if (!hasEntryFile) return reject(new Error("The package entry file declared by project.entry was not found"));
         resolve(metadata);
       });
 
@@ -98,48 +122,73 @@ function inspectPackageArchive(buffer) {
           return fail(new Error("The archive contains an unsafe path or exceeds package safety limits"));
         }
 
-        if (entryName === "package.toml") {
-          if (metadata) return fail(new Error("The archive contains more than one package.toml"));
-          if (entry.uncompressedSize > MAX_MANIFEST_BYTES) return fail(new Error("package.toml is too large"));
+        if (metadata && entryName === metadata.entry) hasEntryFile = true;
+
+        if (entryName === "project.toml") {
+          if (metadata) return fail(new Error("The archive contains more than one project.toml"));
+          if (entry.uncompressedSize > MAX_MANIFEST_BYTES) return fail(new Error("project.toml is too large"));
 
           zipfile.openReadStream(entry, (streamError, stream) => {
-            if (streamError) return fail(new Error("Could not read package.toml"));
+            if (streamError) return fail(new Error("Could not read project.toml"));
             const chunks = [];
             let size = 0;
             stream.on("data", (chunk) => {
               size += chunk.length;
               if (size > MAX_MANIFEST_BYTES) {
                 stream.destroy();
-                return fail(new Error("package.toml is too large"));
+                return fail(new Error("project.toml is too large"));
               }
               chunks.push(chunk);
             });
-            stream.on("error", () => fail(new Error("Could not read package.toml")));
+            stream.on("error", () => fail(new Error("Could not read project.toml")));
             stream.on("end", () => {
               if (settled) return;
               try {
                 const manifest = TOML.parse(Buffer.concat(chunks).toString("utf8"));
-                const fields = manifest.package && typeof manifest.package === "object"
-                  ? { ...manifest, ...manifest.package }
-                  : manifest;
-                const name = fields.name;
-                const version = fields.version;
-                const description = fields.description || "";
-
-                if (typeof name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name)) {
-                  return fail(new Error("package.toml must define a valid package name"));
+                const project = manifest.project;
+                if (!project || typeof project !== "object") {
+                  return fail(new Error("project.toml must contain a [project] table"));
                 }
-                if (typeof version !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
-                  return fail(new Error("package.toml must define a version such as 1.0.0"));
+
+                const id = project.id;
+                const name = project.name;
+                const version = project.version;
+                const description = project.description || "";
+                const entryPoint = project.entry || "main.wws";
+
+                if (typeof id !== "string" || !PACKAGE_ID_PATTERN.test(id)) {
+                  return fail(new Error("project.toml [project].id must be a reverse-DNS package ID, for example org.example.my-package"));
+                }
+                if (typeof name !== "string" || !name.trim() || name.length > 100) {
+                  return fail(new Error("project.toml [project].name must be a non-empty package name"));
+                }
+                if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
+                  return fail(new Error("project.toml [project].version must be a valid version such as 1.0.0"));
                 }
                 if (typeof description !== "string") {
-                  return fail(new Error("The package description must be a string"));
+                  return fail(new Error("The project description must be a string"));
+                }
+                if (
+                  typeof entryPoint !== "string" ||
+                  !entryPoint.endsWith(".wws") ||
+                  entryPoint.startsWith("/") ||
+                  entryPoint.includes("\\") ||
+                  entryPoint.split("/").includes("..")
+                ) {
+                  return fail(new Error("project.toml [project].entry must be a safe relative .wws path"));
                 }
 
-                metadata = { name, version, description: description.slice(0, 500) };
+                metadata = {
+                  id,
+                  name: name.trim(),
+                  version,
+                  description: description.slice(0, 500),
+                  entry: entryPoint
+                };
+                if (entryName === entryPoint) hasEntryFile = true;
                 zipfile.readEntry();
               } catch {
-                fail(new Error("package.toml contains invalid TOML"));
+                fail(new Error("project.toml contains invalid TOML"));
               }
             });
           });
@@ -159,10 +208,10 @@ app.get("/api/health", (req, res) => {
 
 app.get("/api/packages", async (req, res, next) => {
   try {
-    const packages = await readIndex();
+    const packages = latestPackages(await readIndex());
     const query = String(req.query.q || "").trim().toLowerCase();
     const filtered = query
-      ? packages.filter((item) => (item.name + " " + item.description).toLowerCase().includes(query))
+      ? packages.filter((item) => (item.id + " " + item.name + " " + item.description).toLowerCase().includes(query))
       : packages;
     res.json({ packages: filtered, total: filtered.length });
   } catch (error) {
@@ -175,23 +224,22 @@ app.post("/api/packages", upload.single("package"), async (req, res, next) => {
     if (!req.file) return res.status(400).json({ error: "Choose a .wwp package file" });
     const metadata = await inspectPackageArchive(req.file.buffer);
     const packages = await readIndex();
-    const duplicate = packages.some((item) =>
-      item.name.toLowerCase() === metadata.name.toLowerCase() && item.version === metadata.version
-    );
+    const duplicate = packages.some((item) => item.id === metadata.id && item.version === metadata.version);
     if (duplicate) {
-      return res.status(409).json({ error: metadata.name + "@" + metadata.version + " is already published" });
+      return res.status(409).json({ error: metadata.id + "@" + metadata.version + " is already published" });
     }
 
     await fs.mkdir(PACKAGE_DIR, { recursive: true });
-    const id = randomUUID();
-    const filename = id + ".wwp";
+    const storageKey = randomUUID();
+    const filename = storageKey + ".wwp";
     await fs.writeFile(path.join(PACKAGE_DIR, filename), req.file.buffer, { flag: "wx" });
 
     const published = {
-      id,
+      id: metadata.id,
       name: metadata.name,
       version: metadata.version,
       description: metadata.description,
+      entry: metadata.entry,
       filename,
       size: req.file.size,
       publishedAt: new Date().toISOString()
@@ -204,15 +252,18 @@ app.post("/api/packages", upload.single("package"), async (req, res, next) => {
       throw error;
     }
 
-    res.status(201).json({ package: published });
+    res.status(201).json({ package: { ...published, downloadUrl: "/api/packages/" + encodeURIComponent(published.id) + "/download" } });
   } catch (error) {
     if (
       error.message?.includes("ZIP") ||
-      error.message?.includes("package.toml") ||
+      error.message?.includes("project.toml") ||
       error.message?.includes("archive") ||
+      error.message?.includes("package ID") ||
       error.message?.includes("package name") ||
       error.message?.includes("version") ||
-      error.message?.includes("description")
+      error.message?.includes("description") ||
+      error.message?.includes("entry file") ||
+      error.message?.includes("relative .wws")
     ) {
       return res.status(400).json({ error: error.message });
     }
@@ -223,9 +274,12 @@ app.post("/api/packages", upload.single("package"), async (req, res, next) => {
 app.get("/api/packages/:id/download", async (req, res, next) => {
   try {
     const packages = await readIndex();
-    const item = packages.find((entry) => entry.id === req.params.id);
-    if (!item) return res.status(404).json({ error: "Package not found" });
-    res.download(path.join(PACKAGE_DIR, item.filename), item.name + "-" + item.version + ".wwp");
+    const versions = packages
+      .filter((entry) => entry.id === req.params.id)
+      .sort((a, b) => compareVersions(b.version, a.version));
+    const item = versions[0];
+    if (!item) return res.status(404).json({ error: "Package ID not found" });
+    res.download(path.join(PACKAGE_DIR, item.filename), item.id.replaceAll(".", "-") + "-" + item.version + ".wwp");
   } catch (error) {
     next(error);
   }
