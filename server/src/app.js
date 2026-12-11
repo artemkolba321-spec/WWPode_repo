@@ -221,13 +221,17 @@ app.get("/api/packages", async (req, res, next) => {
   }
 });
 
-app.post("/api/packages", upload.single("package"), async (req, res, next) => {
+async function handlePackageUpload(req, res, next) {
   try {
     if (!req.file) return res.status(400).json({ error: "Choose a .wwp package file" });
     const metadata = await inspectPackageArchive(req.file.buffer);
     const packages = await readIndex();
-    const duplicate = packages.some((item) => item.id === metadata.id && item.version === metadata.version);
-    if (duplicate) {
+    const existing = packages.find((item) => item.id === metadata.id && item.version === metadata.version);
+    const replacing = req.method === "PUT";
+    if (replacing && !existing) {
+      return res.status(404).json({ error: metadata.id + "@" + metadata.version + " has not been published yet" });
+    }
+    if (!replacing && existing) {
       return res.status(409).json({ error: metadata.id + "@" + metadata.version + " is already published" });
     }
 
@@ -247,14 +251,25 @@ app.post("/api/packages", upload.single("package"), async (req, res, next) => {
       publishedAt: new Date().toISOString()
     };
 
+    const nextPackages = replacing
+      ? [published, ...packages.filter((item) => !(item.id === metadata.id && item.version === metadata.version))]
+      : [published, ...packages];
     try {
-      await writeIndex([published, ...packages]);
+      await writeIndex(nextPackages);
     } catch (error) {
       await fs.unlink(path.join(PACKAGE_DIR, filename)).catch(() => {});
       throw error;
     }
+    if (existing?.filename) {
+      await fs.unlink(path.join(PACKAGE_DIR, existing.filename)).catch(() => {});
+    }
 
-    res.status(201).json({ package: { ...published, downloadUrl: "/api/packages/" + encodeURIComponent(published.id) + "/download" } });
+    res.status(replacing ? 200 : 201).json({
+      package: {
+        ...published,
+        downloadUrl: "/api/packages/" + encodeURIComponent(published.id) + "/download"
+      }
+    });
   } catch (error) {
     if (
       error.message?.includes("ZIP") ||
@@ -271,7 +286,10 @@ app.post("/api/packages", upload.single("package"), async (req, res, next) => {
     }
     next(error);
   }
-});
+}
+
+app.post("/api/packages", upload.single("package"), handlePackageUpload);
+app.put("/api/packages", upload.single("package"), handlePackageUpload);
 
 app.get("/api/packages/:id/download", async (req, res, next) => {
   try {
